@@ -20,8 +20,12 @@ pub fn set_image(p: &Pixmap) -> bool {
     with(|c| c.set_image(arboard::ImageData { width: p.width() as usize, height: p.height() as usize, bytes: rgba.into() }).ok()).is_some()
 }
 
-/// Reads an image from the clipboard.
+/// Reads an image from the clipboard. Files copied in the file manager (Finder, Explorer...) come
+/// first: it also puts their icons on the clipboard as an image, which is not what was copied.
 pub fn get_image() -> Option<Pixmap> {
+    if let Some(files) = with(|c| c.get().file_list().ok()) {
+        return files.iter().find_map(|path| bgpaint_core::io::open(path).ok()).map(|opened| opened.document.flatten());
+    }
     with(|c| {
         let img = c.get_image().ok()?;
         raster::from_straight_rgba(img.width as u32, img.height as u32, &img.bytes).ok()

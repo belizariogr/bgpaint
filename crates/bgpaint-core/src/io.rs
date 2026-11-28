@@ -163,13 +163,23 @@ pub fn open(path: &Path) -> Result<Opened, IoError> {
 }
 
 fn looks_like_svg(bytes: &[u8], ext: &str) -> bool {
+    // A raster file is never an SVG, whatever its extension or the metadata it carries (C2PA
+    // content credentials in a PNG, for instance, can hold an SVG icon near the start).
+    if image::guess_format(bytes).is_ok() {
+        return false;
+    }
     if ext == "svg" || ext == "svgz" {
         return true;
     }
     if bytes.starts_with(&[0x1f, 0x8b]) {
         return false;
     }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+    // An SVG is text that starts with markup (after an optional byte order mark and whitespace).
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if text.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'<') {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&text[..text.len().min(1024)]).to_ascii_lowercase();
     head.contains("<svg")
 }
 
@@ -378,6 +388,25 @@ mod tests {
         assert_eq!((p.width(), p.height()), (20, 10));
         assert_eq!(raster::get_pixel(&p, 5, 5), Some(Color::rgb(255, 0, 0)));
         assert_eq!(p.pixel(15, 5).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn a_png_with_an_svg_in_its_metadata_is_a_png() {
+        // C2PA content credentials put an SVG icon in a chunk ahead of the pixels.
+        let png = encode(&sample(), SaveFormat::Png).unwrap();
+        let svg = br#"image/svg+xml<svg width="716" height="716" xmlns="http://www.w3.org/2000/svg"></svg>"#;
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(svg.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"caBX");
+        chunk.extend_from_slice(svg);
+        chunk.extend_from_slice(&crc32fast::hash(&chunk[4..]).to_be_bytes());
+        let mut bytes = png[..33].to_vec();
+        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&png[33..]);
+        for ext in ["png", ""] {
+            let p = decode(&bytes, ext).unwrap();
+            assert_eq!((p.width(), p.height()), (8, 6));
+        }
     }
 
     #[test]
